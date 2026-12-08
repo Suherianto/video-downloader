@@ -52,7 +52,12 @@ python cli.py "https://youtu.be/XXXX" -q audio
 - **Error / gagal download?** Situs sering berubah — perbarui mesin download:
   `pip install -U yt-dlp`
 - **Instagram/Facebook minta login:** ekspor cookies dari browser (ekstensi *Get cookies.txt LOCALLY*), lalu jalankan dengan `COOKIES_FILE=cookies.txt`.
-- **Muncul peringatan "ffmpeg tidak ditemukan":** jalankan `pip install -r requirements.txt` lalu restart aplikasi.
+- **Muncul peringatan "ffmpeg tidak ditemukan":** halaman web dan jendela terminal menampilkan *sebabnya*. Solusi:
+  1. **Windows (paling pasti):** unduh https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip, ekstrak,
+     salin `bin\ffmpeg.exe` ke folder aplikasi (sejajar `app.py`), lalu jalankan ulang `run.bat`.
+  2. Atau install ke sistem: `winget install ffmpeg` (Windows), `brew install ffmpeg` (macOS),
+     `sudo apt install ffmpeg` (Linux), `pkg install ffmpeg` (Android/Termux).
+  3. Pastikan jendela aplikasi lama sudah ditutup — cek nomor versi di bagian bawah halaman.
 
 ## Struktur
 ```

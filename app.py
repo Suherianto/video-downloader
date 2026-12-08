@@ -2,9 +2,14 @@
 Video Downloader - Facebook, YouTube, Instagram, TikTok, X/Twitter, dan 1000+ situs lain.
 Backend: Flask + yt-dlp + ffmpeg.
 """
+from __future__ import annotations
+
 import os
 import re
+import platform
 import shutil
+import subprocess
+import sys
 import threading
 import uuid
 from pathlib import Path
@@ -17,16 +22,57 @@ DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", BASE_DIR / "downloads"))
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def find_ffmpeg() -> str | None:
-    """Cari ffmpeg: 1) yang terinstal di sistem, 2) bawaan paket pip imageio-ffmpeg."""
+APP_VERSION = "1.2"
+FFMPEG_NOTE = ""  # penjelasan kenapa ffmpeg tidak ditemukan (ditampilkan di web)
+
+
+def _try_imageio():
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def find_ffmpeg():
+    """Cari ffmpeg di beberapa tempat. Urutan:
+    1. file ffmpeg(.exe) di folder aplikasi / folder ffmpeg/bin
+    2. PATH sistem
+    3. lokasi umum Windows (winget, choco, scoop, C:\\ffmpeg)
+    4. paket pip imageio-ffmpeg (dipasang otomatis bila belum ada)
+    """
+    global FFMPEG_NOTE
+    exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    candidates = [BASE_DIR / exe, BASE_DIR / "ffmpeg" / "bin" / exe, BASE_DIR / "ffmpeg" / exe]
+    if os.name == "nt":
+        la = Path(os.environ.get("LOCALAPPDATA", ""))
+        candidates += [la / "Microsoft" / "WinGet" / "Links" / exe,
+                       Path("C:/ffmpeg/bin") / exe,
+                       Path("C:/ProgramData/chocolatey/bin") / exe,
+                       Path.home() / "scoop" / "shims" / exe]
+        candidates += sorted((la / "Microsoft" / "WinGet" / "Packages").glob(f"*FFmpeg*/**/bin/{exe}"))
+    for c in candidates:
+        if c.is_file():
+            return str(c)
     path = shutil.which("ffmpeg")
     if path:
         return path
+
     try:
-        import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:  # noqa: BLE001
-        return None
+        return _try_imageio()
+    except ImportError:
+        # Paket belum terpasang -> coba pasang otomatis ke Python yang sedang dipakai
+        print("  ffmpeg belum ada, memasang paket imageio-ffmpeg ...")
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "imageio-ffmpeg"],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            try:
+                return _try_imageio()
+            except Exception as e:  # noqa: BLE001
+                FFMPEG_NOTE = f"imageio-ffmpeg terpasang tetapi gagal dipakai: {e}"
+        else:
+            FFMPEG_NOTE = ("Gagal memasang imageio-ffmpeg otomatis: "
+                           + (r.stderr.strip().splitlines() or ["(tanpa pesan)"])[-1])
+    except Exception as e:  # noqa: BLE001
+        FFMPEG_NOTE = f"imageio-ffmpeg tidak menyediakan ffmpeg untuk sistem ini ({platform.system()} {platform.machine()}): {e}"
+    return None
 
 
 FFMPEG_PATH = find_ffmpeg()
@@ -96,7 +142,9 @@ def base_opts() -> dict:
 
 @app.get("/")
 def index():
-    return render_template("index.html", presets=QUALITY_PRESETS, has_ffmpeg=HAS_FFMPEG)
+    return render_template("index.html", presets=QUALITY_PRESETS, has_ffmpeg=HAS_FFMPEG,
+                           ffmpeg_note=FFMPEG_NOTE, os_name=platform.system(),
+                           is_termux="com.termux" in sys.prefix, version=APP_VERSION)
 
 
 @app.post("/api/info")
@@ -227,6 +275,10 @@ if __name__ == "__main__":
     if os.environ.get("KEEP_FILES") != "1":
         threading.Thread(target=cleanup_worker, daemon=True).start()
     port = int(os.environ.get("PORT", 5000))
-    print(f"\n  Video Downloader berjalan di  http://127.0.0.1:{port}\n"
-          f"  ffmpeg: {'tersedia' if HAS_FFMPEG else 'TIDAK ditemukan (kualitas terbatas)'}\n")
+    print(f"\n  Video Downloader v{APP_VERSION} berjalan di  http://127.0.0.1:{port}\n"
+          f"  Python : {sys.executable}\n"
+          f"  ffmpeg : {FFMPEG_PATH or 'TIDAK ditemukan (kualitas terbatas)'}")
+    if FFMPEG_NOTE:
+        print(f"  Sebab  : {FFMPEG_NOTE}")
+    print()
     app.run(host="0.0.0.0", port=port, debug=False, threaded=True)
