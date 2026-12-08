@@ -13,10 +13,8 @@ Aplikasi web untuk mengunduh video dari **YouTube, Facebook, Instagram, TikTok, 
 
 ## Persyaratan
 1. **Python 3.9+** — https://www.python.org/downloads/ (centang *Add Python to PATH*)
-2. **ffmpeg** (wajib untuk 1080p ke atas dan MP3)
-   - Windows: `winget install ffmpeg`
-   - macOS: `brew install ffmpeg`
-   - Linux: `sudo apt install ffmpeg`
+2. **ffmpeg** — sudah otomatis terpasang lewat `pip install -r requirements.txt`
+   (paket `imageio-ffmpeg`). Tidak perlu install manual. Jika ffmpeg sistem sudah ada, itu yang dipakai.
 
 ## Cara Menjalankan
 **Windows:** klik dua kali `run.bat` → browser terbuka di http://127.0.0.1:5000
@@ -54,7 +52,7 @@ python cli.py "https://youtu.be/XXXX" -q audio
 - **Error / gagal download?** Situs sering berubah — perbarui mesin download:
   `pip install -U yt-dlp`
 - **Instagram/Facebook minta login:** ekspor cookies dari browser (ekstensi *Get cookies.txt LOCALLY*), lalu jalankan dengan `COOKIES_FILE=cookies.txt`.
-- **Resolusi tinggi tidak muncul:** pastikan ffmpeg terinstal.
+- **Muncul peringatan "ffmpeg tidak ditemukan":** jalankan `pip install -r requirements.txt` lalu restart aplikasi.
 
 ## Struktur
 ```

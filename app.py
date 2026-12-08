@@ -15,7 +15,22 @@ import yt_dlp
 BASE_DIR = Path(__file__).resolve().parent
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", BASE_DIR / "downloads"))
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-HAS_FFMPEG = shutil.which("ffmpeg") is not None
+
+
+def find_ffmpeg() -> str | None:
+    """Cari ffmpeg: 1) yang terinstal di sistem, 2) bawaan paket pip imageio-ffmpeg."""
+    path = shutil.which("ffmpeg")
+    if path:
+        return path
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+FFMPEG_PATH = find_ffmpeg()
+HAS_FFMPEG = FFMPEG_PATH is not None
 
 app = Flask(__name__)
 JOBS: dict[str, dict] = {}
@@ -71,6 +86,8 @@ def build_format(quality: str) -> str:
 def base_opts() -> dict:
     opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
             "socket_timeout": 30, "retries": 5}
+    if FFMPEG_PATH:
+        opts["ffmpeg_location"] = FFMPEG_PATH
     cookies = os.environ.get("COOKIES_FILE")  # untuk konten yang butuh login (IG/FB)
     if cookies and Path(cookies).exists():
         opts["cookiefile"] = cookies
