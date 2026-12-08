@@ -18,6 +18,7 @@
   input, select, button { font:inherit; border-radius:10px; border:1px solid var(--line); padding:12px 14px; background:#11152a; color:var(--text); }
   input { flex:1; min-width:0; }
   button { background:var(--accent); border:none; font-weight:600; cursor:pointer; white-space:nowrap; }
+  button.sec { background:#2a2f4a; }
   button:disabled { opacity:.5; cursor:not-allowed; }
   .info { display:flex; gap:16px; align-items:flex-start; }
   .info img { width:180px; aspect-ratio:16/9; object-fit:cover; border-radius:8px; background:#000; flex-shrink:0; }
@@ -78,7 +79,8 @@
 
   <div class="card">
     <form id="form" class="row">
-      <input id="url" type="url" placeholder="https://www.youtube.com/watch?v=..." required autocomplete="off">
+      <input id="url" type="url" placeholder="Tempel link video di sini..." required autocomplete="off" autofocus>
+      <button id="btnPaste" type="button" class="sec">📋 Tempel</button>
       <button id="btnCheck" type="submit">Cek Video</button>
     </form>
     <p id="checkMsg" class="msg hidden"></p>
@@ -117,6 +119,20 @@ function fmtDur(s){ if(!s) return ""; s=Math.round(s); const h=Math.floor(s/3600
 function fmtSize(b){ if(!b) return ""; const u=["B","KB","MB","GB"]; let i=0; while(b>=1024&&i<3){b/=1024;i++} return b.toFixed(1)+" "+u[i]; }
 function show(el, on=true){ el.classList.toggle("hidden", !on); }
 
+// Sekali klik: tombol Tempel mengambil link dari clipboard lalu langsung mengecek
+const checkNow = () => $("form").requestSubmit();
+$("btnPaste").addEventListener("click", async () => {
+  try {
+    const text = (await navigator.clipboard.readText()).trim();
+    if (!text) throw new Error();
+    $("url").value = text; checkNow();
+  } catch { $("url").focus(); alert("Tidak bisa membaca clipboard. Tekan Ctrl+V di kotak link."); }
+});
+// Tempel dengan Ctrl+V juga langsung dicek
+$("url").addEventListener("paste", () => setTimeout(() => { if (/^https?:\/\//i.test($("url").value.trim())) checkNow(); }, 50));
+// Enter di pilihan kualitas = Download
+$("quality").addEventListener("keydown", e => { if (e.key === "Enter") $("btnDl").click(); });
+
 $("form").addEventListener("submit", async e => {
   e.preventDefault();
   currentUrl = $("url").value.trim();
@@ -134,6 +150,8 @@ $("form").addEventListener("submit", async e => {
     $("meta").textContent = [d.platform, d.uploader, fmtDur(d.duration),
       d.heights.length ? "Maks " + d.heights[0] + "p" : ""].filter(Boolean).join(" • ");
     $("quality").innerHTML = d.qualities.map(q => `<option value="${q.id}">${q.label}</option>`).join("");
+    const saved = localStorage.getItem("quality");  // ingat kualitas terakhir
+    if (saved && d.qualities.some(q => q.id === saved)) $("quality").value = saved;
     show($("infoCard"));
   } catch(err) {
     msg.className = "msg err"; msg.textContent = "❌ " + err.message;
@@ -147,6 +165,7 @@ $("btnDl").addEventListener("click", async () => {
   try {
     const r = await fetch("/api/download", {method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({url:currentUrl, quality:$("quality").value})});
+    localStorage.setItem("quality", $("quality").value);
     const d = await r.json();
     if(!r.ok) throw new Error(d.error);
     poll(d.job_id);

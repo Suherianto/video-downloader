@@ -1,0 +1,62 @@
+name: Build VideoDownloader.exe
+
+# Dibuat ulang setiap ada perubahan, setiap Senin (agar yt-dlp selalu terbaru), atau manual.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Pasang dependensi (yt-dlp terbaru)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -U -r requirements.txt pyinstaller
+
+      - name: Build .exe
+        run: python build_exe.py
+
+      - name: Uji cepat .exe
+        shell: pwsh
+        run: |
+          $env:NO_BROWSER = "1"
+          $p = Start-Process dist\VideoDownloader.exe -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            try { $d = Invoke-RestMethod http://127.0.0.1:5000/diag; $ok = $true; break } catch { Start-Sleep 2 }
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Process VideoDownloader -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $ok) { throw "Aplikasi tidak merespons" }
+          $d | Format-List
+          if (-not $d.ffmpeg -or -not $d.js_runtime) { throw "ffmpeg / Deno tidak terkemas" }
+          "YTDLP_VERSION=$($d.yt_dlp)" >> $env:GITHUB_ENV
+
+      - name: Terbitkan ke halaman Releases (tag latest)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          {
+            echo "Unduh **VideoDownloader.exe**, lalu klik dua kali. Tidak perlu install Python, ffmpeg, atau Deno."
+            echo ""
+            echo "Dibuat otomatis dari commit ${GITHUB_SHA::7} dengan yt-dlp $YTDLP_VERSION."
+            echo "Jika YouTube/TikTok tiba-tiba gagal, unduh ulang file ini: versi baru dibuat setiap minggu."
+          } > notes.md
+          gh release create latest dist/VideoDownloader.exe \
+            --title "Video Downloader (Windows) - yt-dlp $YTDLP_VERSION" \
+            --notes-file notes.md

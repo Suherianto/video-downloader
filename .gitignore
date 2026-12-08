@@ -4,3 +4,6 @@ __pycache__/
 downloads/
 cookies.txt
 .env
+build/
+dist/
+*.spec

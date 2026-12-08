@@ -17,12 +17,18 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template, request, send_file, abort
 import yt_dlp
 
-BASE_DIR = Path(__file__).resolve().parent
-DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", BASE_DIR / "downloads"))
+FROZEN = getattr(sys, "frozen", False)  # True saat berjalan sebagai VideoDownloader.exe
+if FROZEN and len(sys.argv) > 1 and sys.argv[1] == "-m":
+    sys.exit("Perintah ini tidak didukung oleh VideoDownloader.exe")  # cegah proses beranak tanpa henti
+BASE_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+RES_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))  # file bawaan (templates, bin/) di dalam .exe
+BUNDLED_BIN = RES_DIR / "bin"
+_default_dl = (Path(__import__("tempfile").gettempdir()) / "VideoDownloader") if FROZEN else BASE_DIR / "downloads"
+DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", _default_dl))
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
-APP_VERSION = "1.4"
+APP_VERSION = "1.5"
 FFMPEG_NOTE = ""  # penjelasan kenapa ffmpeg tidak ditemukan (ditampilkan di web)
 
 
@@ -40,7 +46,8 @@ def find_ffmpeg():
     """
     global FFMPEG_NOTE
     exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
-    candidates = [BASE_DIR / exe, BASE_DIR / "ffmpeg" / "bin" / exe, BASE_DIR / "ffmpeg" / exe]
+    candidates = [BUNDLED_BIN / exe, BASE_DIR / exe, BASE_DIR / "ffmpeg" / "bin" / exe,
+                  BASE_DIR / "ffmpeg" / exe]
     if os.name == "nt":
         la = Path(os.environ.get("LOCALAPPDATA", ""))
         candidates += [la / "Microsoft" / "WinGet" / "Links" / exe,
@@ -58,6 +65,9 @@ def find_ffmpeg():
     try:
         return _try_imageio()
     except ImportError:
+        if FROZEN:  # di dalam .exe tidak ada pip
+            FFMPEG_NOTE = "ffmpeg tidak ikut terkemas di aplikasi ini"
+            return None
         # Paket belum terpasang -> coba pasang otomatis ke Python yang sedang dipakai
         print("  ffmpeg belum ada, memasang paket imageio-ffmpeg ...")
         r = subprocess.run([sys.executable, "-m", "pip", "install", "imageio-ffmpeg"],
@@ -80,6 +90,8 @@ HAS_FFMPEG = FFMPEG_PATH is not None
 
 
 def _pip_install(*pkgs) -> bool:
+    if FROZEN:  # di dalam .exe, sys.executable adalah aplikasi itu sendiri -> JANGAN dijalankan
+        return False
     print(f"  Memasang paket: {' '.join(pkgs)} ...")
     r = subprocess.run([sys.executable, "-m", "pip", "install", "-U", *pkgs],
                        capture_output=True, text=True)
@@ -94,6 +106,9 @@ def find_js_runtime():
         import yt_dlp_ejs  # noqa: F401  (skrip pemecah tantangan YouTube)
     except ImportError:
         _pip_install("yt-dlp[default]")
+    exe = "deno.exe" if os.name == "nt" else "deno"
+    if (BUNDLED_BIN / exe).is_file():
+        return "deno", str(BUNDLED_BIN / exe)
     for name in ("deno", "node", "bun"):
         path = shutil.which(name)
         if path:
@@ -115,7 +130,7 @@ def find_js_runtime():
 
 JS_RUNTIME, JS_RUNTIME_PATH = find_js_runtime()
 
-app = Flask(__name__)
+app = Flask(__name__, template_folder=str(RES_DIR / "templates"))
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
 
@@ -377,26 +392,66 @@ def cleanup_worker(max_age=3600):
         time.sleep(600)
 
 
-if __name__ == "__main__":
+def _running_version(port: int):
+    """Versi aplikasi yang sudah berjalan di port ini (None jika bukan aplikasi ini)."""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/diag", timeout=3) as r:
+            return json.load(r).get("aplikasi")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _pause():
+    if FROZEN:  # agar jendela .exe tidak langsung tertutup sebelum pesan terbaca
+        input("\n  Tekan Enter untuk menutup...")
+
+
+def main():
+    import socket
+    import webbrowser
+    port = int(os.environ.get("PORT", 5000))
+    url = f"http://127.0.0.1:{port}"
+    no_browser = os.environ.get("NO_BROWSER") == "1"
+
+    with socket.socket() as sock:
+        port_busy = sock.connect_ex(("127.0.0.1", port)) == 0
+    if port_busy:
+        running = _running_version(port)
+        if running == APP_VERSION:
+            print(f"  Video Downloader sudah berjalan, membuka {url} ...")
+            if not no_browser:
+                webbrowser.open(url)
+            return
+        print(f"\n  [!] Port {port} sudah dipakai"
+              + (f" oleh Video Downloader VERSI LAMA (v{running})." if running else " program lain.")
+              + "\n      Tutup jendela hitam Video Downloader yang lama, lalu jalankan ulang.\n")
+        _pause()
+        sys.exit(1)
+
     if os.environ.get("KEEP_FILES") != "1":
         threading.Thread(target=cleanup_worker, daemon=True).start()
-    port = int(os.environ.get("PORT", 5000))
-    import socket
-    with socket.socket() as sock:
-        if sock.connect_ex(("127.0.0.1", port)) == 0:
-            print(f"\n  [!] Port {port} sudah dipakai — kemungkinan aplikasi VERSI LAMA masih berjalan.\n"
-                  "      Tutup semua jendela hitam Video Downloader lainnya, lalu jalankan ulang.\n")
-            sys.exit(1)
-    print(f"\n  Video Downloader v{APP_VERSION} berjalan di  http://127.0.0.1:{port}\n"
-          f"  Python : {sys.executable}\n"
-          f"  yt-dlp : {yt_dlp.version.__version__}\n"
-          f"  ffmpeg : {FFMPEG_PATH or 'TIDAK ditemukan (kualitas terbatas)'}\n"
+    print(f"\n  ===== Video Downloader v{APP_VERSION} =====\n"
+          f"  Buka di browser : {url}\n"
+          f"  yt-dlp  : {yt_dlp.version.__version__}\n"
+          f"  ffmpeg  : {FFMPEG_PATH or 'TIDAK ditemukan (kualitas terbatas)'}\n"
           f"  JS runtime (wajib utk YouTube): "
           f"{f'{JS_RUNTIME} -> {JS_RUNTIME_PATH}' if JS_RUNTIME else 'TIDAK ditemukan'}")
     if FFMPEG_NOTE:
-        print(f"  Sebab  : {FFMPEG_NOTE}")
-    print(f"  Diagnostik: http://127.0.0.1:{port}/diag\n")
-    if os.environ.get("NO_BROWSER") != "1":
-        import webbrowser
-        threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
-    app.run(host="0.0.0.0", port=port, debug=False, threaded=True)
+        print(f"  Sebab   : {FFMPEG_NOTE}")
+    print(f"  Diagnostik: {url}/diag\n"
+          "  >> JANGAN tutup jendela ini selama memakai aplikasi. Tutup jendela ini untuk keluar. <<\n")
+    if not no_browser:
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    host = os.environ.get("HOST", "127.0.0.1")  # HOST=0.0.0.0 agar bisa diakses dari HP satu WiFi
+    app.run(host=host, port=port, debug=False, threaded=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:  # noqa: BLE001
+        print(f"\n  [ERROR] {e}")
+        _pause()
+        raise
