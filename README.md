@@ -52,6 +52,7 @@ python cli.py "https://youtu.be/XXXX" -q audio
 - **YouTube: "Requested format is not available"** — YouTube kini mewajibkan JavaScript runtime (Deno).
   Aplikasi memasangnya otomatis; jika gagal jalankan `python -m pip install -U "yt-dlp[default]" deno`,
   lalu jalankan ulang. Baris `JS runtime` di jendela aplikasi harus menunjukkan `deno -> ...`.
+- **Cek versi & komponen:** buka http://127.0.0.1:5000/diag (tambahkan `?url=LINK_VIDEO` untuk melihat daftar format).
 - **Error / gagal download?** Situs sering berubah — perbarui mesin download:
   `pip install -U yt-dlp`
 - **Instagram/Facebook minta login:** ekspor cookies dari browser (ekstensi *Get cookies.txt LOCALLY*), lalu jalankan dengan `COOKIES_FILE=cookies.txt`.

@@ -22,7 +22,7 @@ DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", BASE_DIR / "downloads"))
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
-APP_VERSION = "1.3"
+APP_VERSION = "1.4"
 FFMPEG_NOTE = ""  # penjelasan kenapa ffmpeg tidak ditemukan (ditampilkan di web)
 
 
@@ -198,7 +198,8 @@ def api_info():
     if not URL_RE.match(url):
         return jsonify(error="URL tidak valid. Harus diawali http:// atau https://"), 400
     try:
-        with yt_dlp.YoutubeDL({**base_opts(), "skip_download": True}) as ydl:
+        with yt_dlp.YoutubeDL({**base_opts(), "skip_download": True,
+                               "ignore_no_formats_error": True}) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as e:  # noqa: BLE001
         return jsonify(error=f"Gagal membaca video: {clean_err(e)}"), 400
@@ -271,16 +272,35 @@ def run_download(job_id: str, url: str, quality: str):
 
     try:
         job["status"] = "starting"
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.download([url])
-        except yt_dlp.utils.DownloadError as e:
-            if "Requested format is not available" not in str(e):
-                raise
-            # Coba lagi dengan format apa pun yang tersedia (kualitas terdekat)
-            job["note"] = "Kualitas yang dipilih tidak tersedia, memakai kualitas terbaik yang ada."
-            with yt_dlp.YoutubeDL({**opts, "format": FALLBACK_FORMAT}) as ydl:
-                ydl.download([url])
+        # Rangkaian percobaan: kualitas pilihan -> format apa pun -> klien YouTube alternatif
+        attempts = [({}, None),
+                    ({"format": FALLBACK_FORMAT},
+                     "Kualitas yang dipilih tidak tersedia, memakai kualitas terbaik yang ada.")]
+        if "youtu" in url.lower():
+            for clients in (["tv", "web_safari"], ["android_vr"], ["ios", "mweb"]):
+                attempts.append(({"format": FALLBACK_FORMAT,
+                                  "extractor_args": {"youtube": {"player_client": clients}}},
+                                 "Memakai jalur alternatif YouTube; kualitas bisa berbeda dari pilihan."))
+        last_err = None
+        for extra, note in attempts:
+            try:
+                with yt_dlp.YoutubeDL({**opts, **extra}) as ydl:
+                    ydl.download([url])
+                if note:
+                    job["note"] = note
+                last_err = None
+                break
+            except yt_dlp.utils.DownloadError as e:
+                msg = str(e)
+                if not any(k in msg for k in ("Requested format is not available",
+                                              "No video formats", "Only images are available")):
+                    raise
+                last_err = e
+                job.update(status="starting", note="Mencoba cara lain...")
+                for leftover in job_dir.iterdir():
+                    leftover.unlink(missing_ok=True)
+        if last_err:
+            raise last_err
         files = [p for p in job_dir.iterdir() if p.is_file() and not p.name.endswith(".part")]
         if not files:
             raise RuntimeError("File hasil unduhan tidak ditemukan")
@@ -295,11 +315,38 @@ def clean_err(e: Exception) -> str:
     msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e)).replace("ERROR: ", "")[:400]
     low = msg.lower()
     if "requested format is not available" in low or "only images are available" in low:
-        msg += (" — Solusi: perbarui yt-dlp (tutup aplikasi lalu jalankan ulang run.bat), "
-                "pastikan baris 'JS runtime' di jendela aplikasi tidak bertuliskan TIDAK ditemukan.")
+        msg += (" — Solusi: tutup aplikasi lalu jalankan ulang run.bat agar yt-dlp & Deno diperbarui. "
+                f"[Diagnostik: aplikasi v{APP_VERSION}, yt-dlp {yt_dlp.version.__version__}, "
+                f"JS runtime {JS_RUNTIME or 'TIDAK ADA'}]")
     elif "sign in to confirm" in low or "login" in low or "cookies" in low:
         msg += " — Video ini butuh login: gunakan COOKIES_FILE (lihat README)."
     return msg
+
+
+@app.get("/diag")
+def diag():
+    """Halaman diagnostik: versi & komponen. Tambah ?url=... untuk melihat daftar format."""
+    data = {"aplikasi": APP_VERSION, "python": sys.version.split()[0], "python_path": sys.executable,
+            "sistem": f"{platform.system()} {platform.release()} {platform.machine()}",
+            "yt_dlp": yt_dlp.version.__version__, "ffmpeg": FFMPEG_PATH, "ffmpeg_note": FFMPEG_NOTE,
+            "js_runtime": JS_RUNTIME, "js_runtime_path": JS_RUNTIME_PATH}
+    try:
+        import yt_dlp_ejs
+        data["yt_dlp_ejs"] = getattr(yt_dlp_ejs, "__version__", "terpasang")
+    except ImportError:
+        data["yt_dlp_ejs"] = None
+    url = request.args.get("url", "").strip()
+    if URL_RE.match(url):
+        try:
+            with yt_dlp.YoutubeDL({**base_opts(), "skip_download": True,
+                                   "ignore_no_formats_error": True}) as ydl:
+                info = ydl.extract_info(url, download=False)
+            data["formats"] = [f"{f.get('format_id')} | {f.get('ext')} | "
+                               f"{f.get('resolution') or ''} | v:{f.get('vcodec')} a:{f.get('acodec')}"
+                               for f in info.get("formats") or []]
+        except Exception as e:  # noqa: BLE001
+            data["formats_error"] = clean_err(e)
+    return jsonify(data)
 
 
 @app.get("/api/progress/<job_id>")
@@ -334,6 +381,12 @@ if __name__ == "__main__":
     if os.environ.get("KEEP_FILES") != "1":
         threading.Thread(target=cleanup_worker, daemon=True).start()
     port = int(os.environ.get("PORT", 5000))
+    import socket
+    with socket.socket() as sock:
+        if sock.connect_ex(("127.0.0.1", port)) == 0:
+            print(f"\n  [!] Port {port} sudah dipakai — kemungkinan aplikasi VERSI LAMA masih berjalan.\n"
+                  "      Tutup semua jendela hitam Video Downloader lainnya, lalu jalankan ulang.\n")
+            sys.exit(1)
     print(f"\n  Video Downloader v{APP_VERSION} berjalan di  http://127.0.0.1:{port}\n"
           f"  Python : {sys.executable}\n"
           f"  yt-dlp : {yt_dlp.version.__version__}\n"
@@ -342,5 +395,8 @@ if __name__ == "__main__":
           f"{f'{JS_RUNTIME} -> {JS_RUNTIME_PATH}' if JS_RUNTIME else 'TIDAK ditemukan'}")
     if FFMPEG_NOTE:
         print(f"  Sebab  : {FFMPEG_NOTE}")
-    print()
+    print(f"  Diagnostik: http://127.0.0.1:{port}/diag\n")
+    if os.environ.get("NO_BROWSER") != "1":
+        import webbrowser
+        threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
     app.run(host="0.0.0.0", port=port, debug=False, threaded=True)
