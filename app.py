@@ -22,7 +22,7 @@ DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", BASE_DIR / "downloads"))
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
-APP_VERSION = "1.2"
+APP_VERSION = "1.3"
 FFMPEG_NOTE = ""  # penjelasan kenapa ffmpeg tidak ditemukan (ditampilkan di web)
 
 
@@ -78,6 +78,43 @@ def find_ffmpeg():
 FFMPEG_PATH = find_ffmpeg()
 HAS_FFMPEG = FFMPEG_PATH is not None
 
+
+def _pip_install(*pkgs) -> bool:
+    print(f"  Memasang paket: {' '.join(pkgs)} ...")
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "-U", *pkgs],
+                       capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def find_js_runtime():
+    """YouTube kini mewajibkan JavaScript runtime agar yt-dlp bisa membuka format video.
+    Cari deno / node / bun di sistem, jika tidak ada pakai paket pip `deno` (dipasang otomatis).
+    Hasil: (nama_runtime, path) atau (None, None)."""
+    try:
+        import yt_dlp_ejs  # noqa: F401  (skrip pemecah tantangan YouTube)
+    except ImportError:
+        _pip_install("yt-dlp[default]")
+    for name in ("deno", "node", "bun"):
+        path = shutil.which(name)
+        if path:
+            return name, path
+    for attempt in range(2):
+        try:
+            import deno
+            path = deno.find_deno_bin()
+            if path and Path(path).is_file():
+                return "deno", str(path)
+        except Exception:  # noqa: BLE001
+            pass
+        if attempt == 0 and not _pip_install("deno"):
+            break
+        import importlib
+        importlib.invalidate_caches()
+    return None, None
+
+
+JS_RUNTIME, JS_RUNTIME_PATH = find_js_runtime()
+
 app = Flask(__name__)
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
@@ -115,25 +152,33 @@ def detect_platform(url: str) -> str:
 
 
 def build_format(quality: str) -> str:
-    """Bangun selector format yt-dlp sesuai kualitas yang dipilih."""
+    """Bangun selector format yt-dlp sesuai kualitas yang dipilih.
+    Selalu diakhiri fallback longgar agar tidak gagal "Requested format is not available"."""
     if quality == "audio":
-        return "bestaudio/best"
+        return "bestaudio/bestaudio*/best"
     height = QUALITY_PRESETS.get(quality, {}).get("height")
     if not HAS_FFMPEG:
         # Tanpa ffmpeg tidak bisa menggabungkan video+audio -> pakai format tunggal
-        return f"best[height<={height}]/best" if height else "best"
+        return (f"best[height<={height}]/" if height else "") + "best/bestvideo*"
     if height:
-        return (f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/"
-                f"bestvideo[height<={height}]+bestaudio/"
-                f"best[height<={height}]/best")
-    return "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+        return (f"bv*[height<={height}][ext=mp4]+ba[ext=m4a]/"
+                f"bv*[height<={height}]+ba/"
+                f"b[height<={height}]/"
+                f"bv*[height<={height}]/"
+                "bv*+ba/b")
+    return "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b"
+
+
+FALLBACK_FORMAT = "bv*+ba/b/bv*/ba*"
 
 
 def base_opts() -> dict:
-    opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
+    opts = {"quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True,
             "socket_timeout": 30, "retries": 5}
     if FFMPEG_PATH:
         opts["ffmpeg_location"] = FFMPEG_PATH
+    if JS_RUNTIME:
+        opts["js_runtimes"] = {JS_RUNTIME: {"path": JS_RUNTIME_PATH}}
     cookies = os.environ.get("COOKIES_FILE")  # untuk konten yang butuh login (IG/FB)
     if cookies and Path(cookies).exists():
         opts["cookiefile"] = cookies
@@ -142,7 +187,7 @@ def base_opts() -> dict:
 
 @app.get("/")
 def index():
-    return render_template("index.html", presets=QUALITY_PRESETS, has_ffmpeg=HAS_FFMPEG,
+    return render_template("index.html", presets=QUALITY_PRESETS, has_ffmpeg=HAS_FFMPEG, has_js=bool(JS_RUNTIME),
                            ffmpeg_note=FFMPEG_NOTE, os_name=platform.system(),
                            is_termux="com.termux" in sys.prefix, version=APP_VERSION)
 
@@ -226,8 +271,16 @@ def run_download(job_id: str, url: str, quality: str):
 
     try:
         job["status"] = "starting"
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.download([url])
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([url])
+        except yt_dlp.utils.DownloadError as e:
+            if "Requested format is not available" not in str(e):
+                raise
+            # Coba lagi dengan format apa pun yang tersedia (kualitas terdekat)
+            job["note"] = "Kualitas yang dipilih tidak tersedia, memakai kualitas terbaik yang ada."
+            with yt_dlp.YoutubeDL({**opts, "format": FALLBACK_FORMAT}) as ydl:
+                ydl.download([url])
         files = [p for p in job_dir.iterdir() if p.is_file() and not p.name.endswith(".part")]
         if not files:
             raise RuntimeError("File hasil unduhan tidak ditemukan")
@@ -239,8 +292,14 @@ def run_download(job_id: str, url: str, quality: str):
 
 
 def clean_err(e: Exception) -> str:
-    msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
-    return msg.replace("ERROR: ", "")[:400]
+    msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e)).replace("ERROR: ", "")[:400]
+    low = msg.lower()
+    if "requested format is not available" in low or "only images are available" in low:
+        msg += (" — Solusi: perbarui yt-dlp (tutup aplikasi lalu jalankan ulang run.bat), "
+                "pastikan baris 'JS runtime' di jendela aplikasi tidak bertuliskan TIDAK ditemukan.")
+    elif "sign in to confirm" in low or "login" in low or "cookies" in low:
+        msg += " — Video ini butuh login: gunakan COOKIES_FILE (lihat README)."
+    return msg
 
 
 @app.get("/api/progress/<job_id>")
@@ -277,7 +336,10 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     print(f"\n  Video Downloader v{APP_VERSION} berjalan di  http://127.0.0.1:{port}\n"
           f"  Python : {sys.executable}\n"
-          f"  ffmpeg : {FFMPEG_PATH or 'TIDAK ditemukan (kualitas terbatas)'}")
+          f"  yt-dlp : {yt_dlp.version.__version__}\n"
+          f"  ffmpeg : {FFMPEG_PATH or 'TIDAK ditemukan (kualitas terbatas)'}\n"
+          f"  JS runtime (wajib utk YouTube): "
+          f"{f'{JS_RUNTIME} -> {JS_RUNTIME_PATH}' if JS_RUNTIME else 'TIDAK ditemukan'}")
     if FFMPEG_NOTE:
         print(f"  Sebab  : {FFMPEG_NOTE}")
     print()

@@ -70,6 +70,12 @@
   </div>
   {% endif %}
 
+  {% if not has_js %}
+  <div class="warn">⚠️ <b>JavaScript runtime (Deno) tidak ditemukan.</b> Video YouTube bisa gagal dengan pesan
+    "Requested format is not available".
+    <div class="small">Perbaiki: jalankan <code>python -m pip install -U "yt-dlp[default]" deno</code>, lalu jalankan ulang aplikasi.</div></div>
+  {% endif %}
+
   <div class="card">
     <form id="form" class="row">
       <input id="url" type="url" placeholder="https://www.youtube.com/watch?v=..." required autocomplete="off">
@@ -154,7 +160,7 @@ async function poll(id){
   $("barFill").style.width = (j.progress || 0) + "%";
   const labels = {queued:"Antre...", starting:"Memulai...", downloading:"Mengunduh...", processing:"Memproses (menggabungkan / konversi)..."};
   if(j.status === "done"){
-    $("progLabel").innerHTML = '<span class="ok">✅ Selesai!</span>';
+    $("progLabel").innerHTML = '<span class="ok">✅ Selesai!</span>' + (j.note ? ' <span class="msg">(' + j.note + ')</span>' : '');
     $("progStat").textContent = j.filename + (j.size ? " (" + fmtSize(j.size) + ")" : "");
     $("result").innerHTML = `<a class="dl" href="/api/file/${id}">💾 Simpan File</a>`;
     window.location.href = "/api/file/" + id;

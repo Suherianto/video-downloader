@@ -15,7 +15,7 @@ p.add_argument("-o", "--output", default="downloads", help="Folder tujuan (defau
 p.add_argument("--playlist", action="store_true", help="Unduh seluruh playlist")
 a = p.parse_args()
 
-opts = {**base_opts(), "quiet": False, "noplaylist": not a.playlist,
+opts = {**base_opts(), "quiet": False, "noprogress": False, "noplaylist": not a.playlist,
         "format": build_format(a.quality),
         "outtmpl": f"{a.output}/%(title).150B [%(id)s].%(ext)s", "windowsfilenames": True}
 if a.quality == "audio" and HAS_FFMPEG:
