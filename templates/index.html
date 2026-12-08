@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Downloader</title>
+<style>
+  :root { --bg:#0f1220; --card:#181c2f; --line:#2a2f4a; --text:#e8eaf6; --muted:#9aa0c3; --accent:#6c7cff; --ok:#2ecc71; --err:#ff5c7a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; display:flex; justify-content:center; padding:40px 16px; }
+  .wrap { width:100%; max-width:720px; }
+  h1 { margin:0 0 4px; font-size:28px; }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:20px; }
+  .chip { font-size:12px; padding:4px 10px; border:1px solid var(--line); border-radius:99px; color:var(--muted); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px; margin-bottom:16px; }
+  .row { display:flex; gap:8px; }
+  input, select, button { font:inherit; border-radius:10px; border:1px solid var(--line); padding:12px 14px; background:#11152a; color:var(--text); }
+  input { flex:1; min-width:0; }
+  button { background:var(--accent); border:none; font-weight:600; cursor:pointer; white-space:nowrap; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .info { display:flex; gap:16px; align-items:flex-start; }
+  .info img { width:180px; aspect-ratio:16/9; object-fit:cover; border-radius:8px; background:#000; flex-shrink:0; }
+  .info h2 { font-size:17px; margin:0 0 6px; line-height:1.35; }
+  .meta { color:var(--muted); font-size:14px; }
+  .controls { display:flex; gap:8px; margin-top:16px; }
+  .controls select { flex:1; }
+  .bar { height:10px; background:#11152a; border-radius:99px; overflow:hidden; margin:12px 0 8px; }
+  .bar > div { height:100%; width:0; background:linear-gradient(90deg,var(--accent),#a66cff); transition:width .3s; }
+  .msg { font-size:14px; color:var(--muted); }
+  .err { color:var(--err); }
+  .ok { color:var(--ok); }
+  .hidden { display:none; }
+  a.dl { display:inline-block; margin-top:10px; background:var(--ok); color:#06210f; text-decoration:none; font-weight:700; padding:10px 16px; border-radius:10px; }
+  .warn { background:#3a2a10; border:1px solid #6b4d14; color:#ffd58a; padding:10px 14px; border-radius:10px; font-size:14px; margin-bottom:16px; }
+  footer { color:var(--muted); font-size:12px; text-align:center; margin-top:24px; }
+  @media (max-width:560px){ .info{flex-direction:column} .info img{width:100%} .row,.controls{flex-direction:column} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🎬 Video Downloader</h1>
+  <p class="sub">Tempel link video, pilih kualitas, lalu unduh.</p>
+  <div class="chips">
+    <span class="chip">YouTube</span><span class="chip">Facebook</span><span class="chip">Instagram</span>
+    <span class="chip">TikTok</span><span class="chip">X / Twitter</span><span class="chip">Vimeo</span>
+    <span class="chip">Reddit</span><span class="chip">+1000 situs</span>
+  </div>
+
+  {% if not has_ffmpeg %}
+  <div class="warn">⚠️ ffmpeg tidak ditemukan. Resolusi tinggi (1080p ke atas) dan konversi MP3 mungkin tidak tersedia. Install ffmpeg untuk hasil terbaik.</div>
+  {% endif %}
+
+  <div class="card">
+    <form id="form" class="row">
+      <input id="url" type="url" placeholder="https://www.youtube.com/watch?v=..." required autocomplete="off">
+      <button id="btnCheck" type="submit">Cek Video</button>
+    </form>
+    <p id="checkMsg" class="msg hidden"></p>
+  </div>
+
+  <div id="infoCard" class="card hidden">
+    <div class="info">
+      <img id="thumb" alt="">
+      <div>
+        <h2 id="title"></h2>
+        <div class="meta" id="meta"></div>
+      </div>
+    </div>
+    <div class="controls">
+      <select id="quality"></select>
+      <button id="btnDl">⬇ Download</button>
+    </div>
+  </div>
+
+  <div id="progCard" class="card hidden">
+    <div class="msg" id="progLabel">Menyiapkan...</div>
+    <div class="bar"><div id="barFill"></div></div>
+    <div class="msg" id="progStat"></div>
+    <div id="result"></div>
+  </div>
+
+  <footer>Gunakan hanya untuk konten milik Anda atau yang diizinkan pemiliknya. Hormati hak cipta & ketentuan layanan platform.</footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let currentUrl = "";
+
+function fmtDur(s){ if(!s) return ""; s=Math.round(s); const h=Math.floor(s/3600), m=Math.floor(s%3600/60), x=s%60;
+  return (h?h+":"+String(m).padStart(2,"0"):m)+":"+String(x).padStart(2,"0"); }
+function fmtSize(b){ if(!b) return ""; const u=["B","KB","MB","GB"]; let i=0; while(b>=1024&&i<3){b/=1024;i++} return b.toFixed(1)+" "+u[i]; }
+function show(el, on=true){ el.classList.toggle("hidden", !on); }
+
+$("form").addEventListener("submit", async e => {
+  e.preventDefault();
+  currentUrl = $("url").value.trim();
+  const msg = $("checkMsg");
+  show($("infoCard"), false); show($("progCard"), false);
+  msg.className = "msg"; msg.textContent = "⏳ Membaca informasi video..."; show(msg);
+  $("btnCheck").disabled = true;
+  try {
+    const r = await fetch("/api/info", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url:currentUrl})});
+    const d = await r.json();
+    if(!r.ok) throw new Error(d.error);
+    show(msg, false);
+    $("thumb").src = d.thumbnail || "";
+    $("title").textContent = d.title || "(tanpa judul)";
+    $("meta").textContent = [d.platform, d.uploader, fmtDur(d.duration),
+      d.heights.length ? "Maks " + d.heights[0] + "p" : ""].filter(Boolean).join(" • ");
+    $("quality").innerHTML = d.qualities.map(q => `<option value="${q.id}">${q.label}</option>`).join("");
+    show($("infoCard"));
+  } catch(err) {
+    msg.className = "msg err"; msg.textContent = "❌ " + err.message;
+  } finally { $("btnCheck").disabled = false; }
+});
+
+$("btnDl").addEventListener("click", async () => {
+  $("btnDl").disabled = true;
+  show($("progCard")); $("result").innerHTML = "";
+  $("barFill").style.width = "0"; $("progLabel").textContent = "Memulai..."; $("progStat").textContent = "";
+  try {
+    const r = await fetch("/api/download", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({url:currentUrl, quality:$("quality").value})});
+    const d = await r.json();
+    if(!r.ok) throw new Error(d.error);
+    poll(d.job_id);
+  } catch(err) {
+    $("progLabel").innerHTML = `<span class="err">❌ ${err.message}</span>`; $("btnDl").disabled = false;
+  }
+});
+
+async function poll(id){
+  const r = await fetch("/api/progress/" + id); const j = await r.json();
+  $("barFill").style.width = (j.progress || 0) + "%";
+  const labels = {queued:"Antre...", starting:"Memulai...", downloading:"Mengunduh...", processing:"Memproses (menggabungkan / konversi)..."};
+  if(j.status === "done"){
+    $("progLabel").innerHTML = '<span class="ok">✅ Selesai!</span>';
+    $("progStat").textContent = j.filename + (j.size ? " (" + fmtSize(j.size) + ")" : "");
+    $("result").innerHTML = `<a class="dl" href="/api/file/${id}">💾 Simpan File</a>`;
+    window.location.href = "/api/file/" + id;
+    $("btnDl").disabled = false; return;
+  }
+  if(j.status === "error"){
+    $("progLabel").innerHTML = `<span class="err">❌ ${j.error}</span>`;
+    $("btnDl").disabled = false; return;
+  }
+  $("progLabel").textContent = labels[j.status] || j.status;
+  $("progStat").textContent = [j.progress ? j.progress + "%" : "", j.speed, j.eta ? "sisa " + j.eta : ""].filter(Boolean).join("  •  ");
+  setTimeout(() => poll(id), 700);
+}
+</script>
+</body>
+</html>

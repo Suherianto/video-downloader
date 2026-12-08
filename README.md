@@ -1,0 +1,67 @@
+# 🎬 Video Downloader
+
+Aplikasi web untuk mengunduh video dari **YouTube, Facebook, Instagram, TikTok, X/Twitter, Vimeo, Reddit, Twitch, Dailymotion** dan 1000+ situs lain, dengan **kualitas/resolusi yang bisa diatur**.
+
+## Fitur
+- Tempel link → klik **Cek Video** → tampil judul, thumbnail, durasi, resolusi maksimum
+- Pilih kualitas: **Terbaik, 4K, 2K, 1080p, 720p, 480p, 360p, 240p, atau Audio MP3**
+  (hanya resolusi yang benar-benar tersedia yang ditampilkan)
+- Progress bar real-time (persentase, kecepatan, sisa waktu)
+- Video + audio otomatis digabung menjadi **MP4**
+- Versi **CLI** untuk unduhan massal / playlist
+- File di server otomatis dihapus setelah 1 jam
+
+## Persyaratan
+1. **Python 3.9+** — https://www.python.org/downloads/ (centang *Add Python to PATH*)
+2. **ffmpeg** (wajib untuk 1080p ke atas dan MP3)
+   - Windows: `winget install ffmpeg`
+   - macOS: `brew install ffmpeg`
+   - Linux: `sudo apt install ffmpeg`
+
+## Cara Menjalankan
+**Windows:** klik dua kali `run.bat` → browser terbuka di http://127.0.0.1:5000
+
+**macOS / Linux:**
+```bash
+./run.sh
+```
+lalu buka http://127.0.0.1:5000
+
+**Manual:**
+```bash
+pip install -r requirements.txt
+python app.py
+```
+
+## Versi Command Line
+```bash
+python cli.py "https://youtu.be/XXXX" -q 1080
+python cli.py "https://www.tiktok.com/@user/video/123" -q best -o D:/Video
+python cli.py "https://www.instagram.com/reel/XXXX/" -q 720
+python cli.py "https://youtube.com/playlist?list=XXXX" -q 720 --playlist
+python cli.py "https://youtu.be/XXXX" -q audio
+```
+
+## Pengaturan (environment variable)
+| Variabel | Fungsi |
+|---|---|
+| `PORT` | Port server (default 5000) |
+| `DOWNLOAD_DIR` | Folder penyimpanan sementara |
+| `COOKIES_FILE` | Path `cookies.txt` untuk konten yang butuh login (IG/FB privat, video umur 18+) |
+| `KEEP_FILES=1` | Jangan hapus file otomatis |
+
+## Tips & Troubleshooting
+- **Error / gagal download?** Situs sering berubah — perbarui mesin download:
+  `pip install -U yt-dlp`
+- **Instagram/Facebook minta login:** ekspor cookies dari browser (ekstensi *Get cookies.txt LOCALLY*), lalu jalankan dengan `COOKIES_FILE=cookies.txt`.
+- **Resolusi tinggi tidak muncul:** pastikan ffmpeg terinstal.
+
+## Struktur
+```
+app.py              # backend Flask + yt-dlp
+cli.py              # versi command line
+templates/index.html# antarmuka web
+run.bat / run.sh    # launcher sekali klik
+```
+
+> ⚠️ Gunakan hanya untuk konten milik sendiri atau yang diizinkan pemiliknya. Hormati hak cipta dan ketentuan layanan masing-masing platform.
